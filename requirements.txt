@@ -1,0 +1,40 @@
+# HumanoidRLChallenge — runtime dependencies
+#
+# Isaac Sim 5.x and Isaac Lab provide the simulation and RL framework.
+# Isaac Lab itself is installed in editable mode from the IsaacLab/ symlink
+# (see README for setup); pulling it via pip would diverge from upstream,
+# so it is intentionally left out of this file.
+#
+# Install with:
+#   python -m venv .venv
+#   . .venv/bin/activate
+#   pip install --upgrade pip
+#   pip install -r requirements.txt
+#   pip install -e ../IsaacLab/source/isaaclab \
+#               -e ../IsaacLab/source/isaaclab_assets \
+#               -e ../IsaacLab/source/isaaclab_rl \
+#               -e ../IsaacLab/source/isaaclab_tasks
+#   pip install -e .
+
+# --- Isaac Sim (pulls pxr / omni.* / carb runtime) ---
+isaacsim==5.0.0.0
+
+# --- Core RL / numerics ---
+torch==2.7.0
+torchvision==0.22.0
+gymnasium>=1.0,<2.0
+numpy>=1.26,<2.0
+
+# --- RL training backends supported by isaaclab_rl ---
+rsl-rl-lib>=2.3,<6.0
+
+# --- Config / logging / utilities used by Isaac Lab tasks ---
+hydra-core>=1.3,<2.0
+PyYAML>=6.0
+tensorboard>=2.16
+tqdm>=4.66
+matplotlib>=3.8
+
+# --- Test tooling ---
+pytest>=8.0
+pytest-mock>=3.14
