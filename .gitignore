@@ -6,3 +6,7 @@ __pycache__/
 .coverage
 build/
 dist/
+
+# Training artifacts
+logs/
+outputs/

@@ -1,1 +1,37 @@
-"""Franka Panda configurations for the EE pose tracking task."""
+"""Franka Panda configurations for the EE pose tracking task.
+
+Registers gym IDs for the Franka task variants. Entry points are passed as
+import strings so registration itself does *not* import the cfg modules,
+which keeps this import pxr-free — important because gym registration has
+to fire *before* IsaacLab's ``SimulationApp`` boots (the ``@hydra_task_config``
+decorator in IsaacLab's training scripts resolves the env spec at module
+load time).
+"""
+
+import gymnasium as gym
+
+from . import agents
+
+##
+# Joint-position control — baseline EE pose tracking task.
+##
+
+gym.register(
+    id="Isaac-EE-Pose-Tracking-Franka-v0",
+    entry_point="isaaclab.envs:ManagerBasedRLEnv",
+    disable_env_checker=True,
+    kwargs={
+        "env_cfg_entry_point": f"{__name__}.joint_pos_env_cfg:FrankaEEPoseTrackingEnvCfg",
+        "rsl_rl_cfg_entry_point": f"{agents.__name__}.rsl_rl_ppo_cfg:FrankaEEPoseTrackingPPORunnerCfg",
+    },
+)
+
+gym.register(
+    id="Isaac-EE-Pose-Tracking-Franka-Play-v0",
+    entry_point="isaaclab.envs:ManagerBasedRLEnv",
+    disable_env_checker=True,
+    kwargs={
+        "env_cfg_entry_point": f"{__name__}.joint_pos_env_cfg:FrankaEEPoseTrackingEnvCfg_PLAY",
+        "rsl_rl_cfg_entry_point": f"{agents.__name__}.rsl_rl_ppo_cfg:FrankaEEPoseTrackingPPORunnerCfg",
+    },
+)

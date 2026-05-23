@@ -76,11 +76,22 @@ def test_gymnasium_basic_env() -> None:
 
 
 def test_arm_rl_package_importable() -> None:
-    """The in-repo package installed from src/ is discoverable."""
+    """The in-repo package installed from src/ is discoverable.
+
+    ``arm_rl.tasks`` must import without ``SimulationApp`` running — it only
+    registers gym IDs (with string entry points), so it can be imported by
+    train / play wrappers before they call ``AppLauncher``.
+    """
+    import gymnasium as gym
+
     arm_rl = importlib.import_module("arm_rl")
     assert hasattr(arm_rl, "__version__")
-    # Sub-package scaffolding is in place.
     importlib.import_module("arm_rl.tasks")
+
+    # Registration fires on import — Franka IDs should now be in gym's registry.
+    registered = set(gym.envs.registry.keys())
+    assert "Isaac-EE-Pose-Tracking-Franka-v0" in registered
+    assert "Isaac-EE-Pose-Tracking-Franka-Play-v0" in registered
 
 
 def test_isaaclab_editable_install_points_at_repo() -> None:
