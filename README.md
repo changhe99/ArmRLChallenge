@@ -47,5 +47,17 @@ pip install -e .
 The tests under `tests/test_installation.py` confirm that Isaac Sim, Isaac
 Lab, torch (with CUDA), gymnasium, rsl-rl, and the in-repo `arm_rl` package
 are all importable. They deliberately do not launch `SimulationApp`, so they
-are safe to run inside CI / headless workers — integration tests that boot
-the simulator belong in a separate suite.
+are safe to run inside CI / headless workers.
+
+#### Manual: end-to-end Isaac Sim launch
+
+`tests/test_simulation_app.py` boots `SimulationApp` (via Isaac Lab's
+`AppLauncher` with `rendering_mode="performance"` for the lightest RTX
+preset) and verifies that `pxr` and the `isaaclab` modules come up. It is
+gated behind the `simulation` pytest marker and **not** run by default
+(slow, GPU-bound, single-process). Run it explicitly when you want to
+confirm the simulator itself is healthy on a given machine:
+
+```bash
+.venv/bin/python -m pytest -m simulation -s
+```

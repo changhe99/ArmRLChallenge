@@ -17,4 +17,9 @@ include = ["arm_rl*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = "-ra"
+# `simulation` tests boot Isaac Sim and are slow / GPU-bound — opt in with
+# `pytest -m simulation` (or `-m "simulation or not simulation"` to run all).
+addopts = "-ra -m 'not simulation'"
+markers = [
+    "simulation: requires launching Isaac Sim's SimulationApp (manual / not run by default)",
+]
