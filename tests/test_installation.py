@@ -80,7 +80,7 @@ def test_arm_rl_package_importable() -> None:
     arm_rl = importlib.import_module("arm_rl")
     assert hasattr(arm_rl, "__version__")
     # Sub-package scaffolding is in place.
-    importlib.import_module("arm_rl.task")
+    importlib.import_module("arm_rl.tasks")
 
 
 def test_isaaclab_editable_install_points_at_repo() -> None:

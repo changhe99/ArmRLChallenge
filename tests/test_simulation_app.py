@@ -84,3 +84,29 @@ def test_isaaclab_importable_after_launch(simulation_app) -> None:
     importlib.import_module("isaaclab.envs")
     importlib.import_module("isaaclab_tasks")
     assert isaaclab.__version__
+
+
+def test_ee_pose_tracking_env_cfg_constructs(simulation_app) -> None:
+    """The robot-agnostic EE pose tracking cfg dataclass instantiates cleanly.
+
+    The robot, arm action, end-effector body and pitch range are intentionally
+    ``MISSING`` — this test only validates that the config tree itself is
+    well-formed (managers, terms, scene). A robot-specific subclass fills in
+    the MISSING fields before passing the cfg to ``ManagerBasedRLEnv``.
+    """
+    from arm_rl.tasks.ee_pose_tracking_env_cfg import EEPoseTrackingEnvCfg
+
+    cfg = EEPoseTrackingEnvCfg()
+    # Scene sized as documented.
+    assert cfg.scene.num_envs == 4096
+    assert cfg.scene.env_spacing == 2.5
+    # Episode + sim cadence resolved by __post_init__.
+    assert cfg.decimation == 2
+    assert cfg.episode_length_s == 12.0
+    assert cfg.sim.dt == pytest.approx(1.0 / 60.0)
+    assert cfg.sim.render_interval == cfg.decimation
+    # MDP wiring is in place.
+    assert cfg.commands.ee_pose.asset_name == "robot"
+    assert cfg.rewards.end_effector_position_tracking.weight < 0
+    assert cfg.rewards.end_effector_position_tracking_fine_grained.weight > 0
+    assert "policy" in cfg.observations.__dict__
