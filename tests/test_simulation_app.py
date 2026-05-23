@@ -110,3 +110,50 @@ def test_ee_pose_tracking_env_cfg_constructs(simulation_app) -> None:
     assert cfg.rewards.end_effector_position_tracking.weight < 0
     assert cfg.rewards.end_effector_position_tracking_fine_grained.weight > 0
     assert "policy" in cfg.observations.__dict__
+
+
+def test_franka_ee_pose_tracking_env_cfg_fills_all_missing(simulation_app) -> None:
+    """The Franka joint-position subclass resolves every base-class MISSING field."""
+    from dataclasses import MISSING
+
+    from arm_rl.tasks.config.franka.joint_pos_env_cfg import FrankaEEPoseTrackingEnvCfg
+
+    cfg = FrankaEEPoseTrackingEnvCfg()
+
+    # All five fields the base config leaves MISSING are now bound.
+    assert cfg.scene.robot is not MISSING
+    assert cfg.actions.arm_action is not MISSING
+    assert cfg.commands.ee_pose.body_name == "panda_hand"
+    assert cfg.commands.ee_pose.ranges.pitch is not MISSING
+    for term_name in (
+        "end_effector_position_tracking",
+        "end_effector_position_tracking_fine_grained",
+        "end_effector_orientation_tracking",
+    ):
+        body_names = getattr(cfg.rewards, term_name).params["asset_cfg"].body_names
+        assert body_names == ["panda_hand"], f"{term_name} should target panda_hand, got {body_names}"
+
+    # Robot is the standard-PD Franka variant (disable_gravity=False is the marker —
+    # FRANKA_PANDA_HIGH_PD_CFG overrides this to True).
+    assert cfg.scene.robot.spawn.rigid_props.disable_gravity is False
+    # Action is joint-position over the seven arm joints.
+    assert cfg.actions.arm_action.joint_names == ["panda_joint.*"]
+
+
+def test_franka_ee_pose_tracking_ppo_runner_cfg(simulation_app) -> None:
+    """The PPO runner cfg dataclass instantiates and exposes the expected wiring."""
+    from arm_rl.tasks.config.franka.agents.rsl_rl_ppo_cfg import FrankaEEPoseTrackingPPORunnerCfg
+
+    cfg = FrankaEEPoseTrackingPPORunnerCfg()
+    # Runner basics.
+    assert cfg.experiment_name == "franka_ee_pose_tracking"
+    assert cfg.num_steps_per_env == 24
+    assert cfg.max_iterations == 1000
+    assert cfg.save_interval == 50
+    # Policy + algorithm sub-cfgs got constructed.
+    assert cfg.policy.actor_hidden_dims == [64, 64]
+    assert cfg.policy.critic_hidden_dims == [64, 64]
+    assert cfg.policy.activation == "elu"
+    assert cfg.algorithm.schedule == "adaptive"
+    assert cfg.algorithm.learning_rate == pytest.approx(1.0e-3)
+    assert 0.0 < cfg.algorithm.clip_param < 1.0

@@ -2,9 +2,9 @@
 
 Structured after Isaac Lab's
 ``isaaclab_tasks.manager_based.locomotion.velocity.velocity_env_cfg`` and
-specialised for arm pose tracking using terms from
-``isaaclab_tasks.manager_based.manipulation.reach`` (the reach task is the
-canonical end-effector pose-tracking reference).
+specialised for arm pose tracking. MDP terms come from
+:mod:`arm_rl.tasks.mdp`, which re-exports the generic ``isaaclab.envs.mdp``
+terms and adds the EE position/orientation tracking rewards we use here.
 
 This is the *robot-agnostic* base config: the robot articulation, the arm
 action term, the end-effector body name, and the pose-command pitch range
@@ -30,9 +30,9 @@ from isaaclab.utils import configclass
 from isaaclab.utils.assets import ISAAC_NUCLEUS_DIR
 from isaaclab.utils.noise import AdditiveUniformNoiseCfg as Unoise
 
-# Reuse the reach task's MDP module — it re-exports isaaclab.envs.mdp.* plus
-# position/orientation tracking rewards specific to end-effector pose.
-import isaaclab_tasks.manager_based.manipulation.reach.mdp as mdp
+# Our own MDP module — re-exports isaaclab.envs.mdp.* plus the
+# position/orientation tracking rewards in arm_rl.tasks.mdp.rewards.
+from arm_rl.tasks import mdp
 
 
 ##
