@@ -1,6 +1,6 @@
 """Custom command terms for arm tasks.
 
-Two pose-command variants are provided here:
+Three pose-command variants are provided here:
 
 * :class:`UniformPoseWithVelocityCommand` — sampled pose plus a constant linear
   velocity that drifts the target between resamples (used by the master
@@ -10,8 +10,13 @@ Two pose-command variants are provided here:
   circle, or figure-8) plus its parameters (amplitude, angular frequency,
   phase, axis-aligned plane); the position is then evaluated analytically
   each control step from the local time elapsed since the last resample.
+* :class:`KeypointPoseCommand` — same sampling as
+  :class:`~isaaclab.envs.mdp.UniformPoseCommand` but exposes the target pose
+  as three vertices of a body-aligned cube (formulation from
+  https://arxiv.org/pdf/2409.16048). The geometry math lives in
+  :mod:`arm_rl.keypoint` so it can be tested without ``SimulationApp``.
 
-In both cases orientation is sampled at resample time and held fixed until
+In all cases orientation is sampled at resample time and held fixed until
 the next resample.
 """
 
@@ -27,6 +32,8 @@ import torch
 from isaaclab.envs.mdp.commands.commands_cfg import UniformPoseCommandCfg
 from isaaclab.envs.mdp.commands.pose_command import UniformPoseCommand
 from isaaclab.utils import configclass
+
+from arm_rl import keypoint as _keypoint
 
 if TYPE_CHECKING:
     from isaaclab.envs import ManagerBasedEnv
@@ -274,3 +281,48 @@ class TrajectoryPoseCommandCfg(UniformPoseCommandCfg):
         """Angular frequency of the trajectory (rad/s)."""
 
     ranges: Ranges = MISSING
+
+
+# ---------------------------------------------------------------------------
+# Keypoint pose command (cube-corner representation).
+# ---------------------------------------------------------------------------
+
+
+class KeypointPoseCommand(UniformPoseCommand):
+    """Pose command exposed as 3 cube-corner keypoints rather than (pos, quat).
+
+    Internally identical to :class:`UniformPoseCommand` — the target pose is
+    sampled the same way and stored in ``pose_command_b`` as ``(pos, quat)``.
+    The :attr:`command` property converts that to three vertices of a body-
+    aligned cube of side :attr:`KeypointPoseCommandCfg.cube_size` (default
+    0.3 m), flattened to shape ``(num_envs, 9)``.
+
+    Three non-collinear corners are the minimum needed to determine pose
+    uniquely; see :mod:`arm_rl.keypoint` for the offset choice and the
+    inverse mapping used by tests.
+    """
+
+    cfg: "KeypointPoseCommandCfg"
+
+    @property
+    def command(self) -> torch.Tensor:
+        """The desired pose as 3 cube-corner keypoints. Shape ``(num_envs, 9)``.
+
+        Layout per env: ``(k0_x, k0_y, k0_z, k1_x, k1_y, k1_z, k2_x, k2_y, k2_z)``.
+        Keypoints are expressed in the robot root frame, like the underlying
+        ``pose_command_b``.
+        """
+        keypoints_b = _keypoint.pose_to_keypoints(
+            self.pose_command_b, side_length=self.cfg.cube_size
+        )
+        return keypoints_b.reshape(self.num_envs, _keypoint.NUM_KEYPOINTS * 3)
+
+
+@configclass
+class KeypointPoseCommandCfg(UniformPoseCommandCfg):
+    """Configuration for :class:`KeypointPoseCommand`."""
+
+    class_type: type = KeypointPoseCommand
+
+    cube_size: float = _keypoint.CUBE_SIDE_LENGTH
+    """Side length of the keypoint cube in metres (paper default: 0.3)."""
