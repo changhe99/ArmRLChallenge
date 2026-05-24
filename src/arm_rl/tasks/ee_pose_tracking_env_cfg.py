@@ -78,21 +78,27 @@ class ArmSceneCfg(InteractiveSceneCfg):
 class CommandsCfg:
     """Command terms for the MDP."""
 
-    # Uniform-random end-effector target pose in the robot base frame, resampled
-    # every 4 s. ``body_name`` and the ``pitch`` range depend on the end-effector
-    # axis convention of the chosen robot and are filled in downstream.
-    ee_pose = mdp.UniformPoseCommandCfg(
+    # End-effector target pose in the robot base frame. At each resample (every
+    # 4 s) we sample an initial pose AND a constant linear velocity per env; the
+    # position then drifts at that velocity between resamples, so the policy has
+    # to track a moving target rather than a sequence of static waypoints.
+    # ``body_name`` and the ``pitch`` range depend on the end-effector axis
+    # convention of the chosen robot and are filled in downstream.
+    ee_pose = mdp.UniformPoseWithVelocityCommandCfg(
         asset_name="robot",
         body_name=MISSING,
         resampling_time_range=(4.0, 4.0),
         debug_vis=True,
-        ranges=mdp.UniformPoseCommandCfg.Ranges(
+        ranges=mdp.UniformPoseWithVelocityCommandCfg.Ranges(
             pos_x=(0.35, 0.65),
             pos_y=(-0.20, 0.20),
             pos_z=(0.15, 0.50),
             roll=(0.0, 0.0),
             pitch=MISSING,
             yaw=(-3.14, 3.14),
+            vel_x=(-0.05, 0.05),
+            vel_y=(-0.05, 0.05),
+            vel_z=(-0.05, 0.05),
         ),
     )
 
