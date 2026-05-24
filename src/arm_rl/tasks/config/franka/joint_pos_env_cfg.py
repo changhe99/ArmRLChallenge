@@ -23,7 +23,10 @@ from isaaclab.utils import configclass
 from isaaclab_assets import FRANKA_PANDA_CFG
 
 from arm_rl.tasks import mdp
-from arm_rl.tasks.ee_pose_tracking_env_cfg import EEPoseTrackingEnvCfg
+from arm_rl.tasks.ee_pose_tracking_env_cfg import (
+    EEPoseTrackingEnvCfg,
+    EETrajectoryTrackingEnvCfg,
+)
 
 
 @configclass
@@ -74,3 +77,54 @@ class FrankaEEPoseTrackingEnvCfg_PLAY(FrankaEEPoseTrackingEnvCfg):
         # Collapse all stage thresholds to 0 → step >= s1,s2,s3 from the
         # first reset → curriculum jumps straight to stage 4 (moving pose).
         self.curriculum.pose_tracking_stage.params["stage_steps"] = (0, 0, 0)
+
+
+##
+# Trajectory variant — same robot + control mode, trajectory-following task.
+##
+
+
+@configclass
+class FrankaEETrajectoryTrackingEnvCfg(EETrajectoryTrackingEnvCfg):
+    """Trajectory tracking (linear / circle / figure-8) on a Franka Panda.
+
+    Same Franka articulation, joint-position control, and EE body name as
+    :class:`FrankaEEPoseTrackingEnvCfg`; only the command / curriculum /
+    observation differ via the trajectory base cfg.
+    """
+
+    def __post_init__(self):
+        super().__post_init__()
+
+        self.scene.robot = FRANKA_PANDA_CFG.replace(prim_path="{ENV_REGEX_NS}/Robot")
+
+        ee_body = ["panda_hand"]
+        self.rewards.end_effector_position_tracking.params["asset_cfg"].body_names = ee_body
+        self.rewards.end_effector_position_tracking_fine_grained.params["asset_cfg"].body_names = ee_body
+        self.rewards.end_effector_orientation_tracking.params["asset_cfg"].body_names = ee_body
+
+        self.actions.arm_action = mdp.JointPositionActionCfg(
+            asset_name="robot",
+            joint_names=["panda_joint.*"],
+            scale=0.5,
+            use_default_offset=True,
+        )
+
+        self.commands.ee_pose.body_name = "panda_hand"
+        self.commands.ee_pose.ranges.pitch = (math.pi, math.pi)
+
+
+@configclass
+class FrankaEETrajectoryTrackingEnvCfg_PLAY(FrankaEETrajectoryTrackingEnvCfg):
+    """Smaller, noise-free trajectory variant for visual evaluation.
+
+    Jumps straight to curriculum stage 6 (circle + figure-8 mix) so eval
+    immediately exercises the trajectory task.
+    """
+
+    def __post_init__(self):
+        super().__post_init__()
+        self.scene.num_envs = 50
+        self.scene.env_spacing = 2.5
+        self.observations.policy.enable_corruption = False
+        self.curriculum.pose_tracking_stage.params["stage_steps"] = (0, 0, 0, 0, 0)

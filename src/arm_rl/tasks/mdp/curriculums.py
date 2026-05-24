@@ -9,6 +9,20 @@ if TYPE_CHECKING:
     from isaaclab.envs import ManagerBasedRLEnv
 
 
+def _set_velocity_range(cmd_cfg, velocity_range: tuple[float, float]) -> None:
+    if cmd_cfg.ranges.vel_x != velocity_range:
+        cmd_cfg.ranges.vel_x = velocity_range
+        cmd_cfg.ranges.vel_y = velocity_range
+        cmd_cfg.ranges.vel_z = velocity_range
+
+
+def _set_orientation_weight(env: "ManagerBasedRLEnv", term_name: str, weight: float) -> None:
+    rew_cfg = env.reward_manager.get_term_cfg(term_name)
+    if rew_cfg.weight != weight:
+        rew_cfg.weight = weight
+        env.reward_manager.set_term_cfg(term_name, rew_cfg)
+
+
 def pose_tracking_stage(
     env: "ManagerBasedRLEnv",
     env_ids: Sequence[int],
@@ -46,15 +60,71 @@ def pose_tracking_stage(
     else:
         stage, orient_w, vel_r = 4, orientation_weight, velocity_range
 
-    rew_cfg = env.reward_manager.get_term_cfg(orientation_term_name)
-    if rew_cfg.weight != orient_w:
-        rew_cfg.weight = orient_w
-        env.reward_manager.set_term_cfg(orientation_term_name, rew_cfg)
+    _set_orientation_weight(env, orientation_term_name, orient_w)
 
     cmd_cfg = env.command_manager.get_term(command_name).cfg
-    if cmd_cfg.ranges.vel_x != vel_r:
-        cmd_cfg.ranges.vel_x = vel_r
-        cmd_cfg.ranges.vel_y = vel_r
-        cmd_cfg.ranges.vel_z = vel_r
+    _set_velocity_range(cmd_cfg, vel_r)
+
+    return {"stage": float(stage)}
+
+
+def trajectory_tracking_stage(
+    env: "ManagerBasedRLEnv",
+    env_ids: Sequence[int],
+    orientation_term_name: str,
+    command_name: str,
+    orientation_weight: float,
+    velocity_range: tuple[float, float],
+    stage_steps: tuple[int, int, int, int, int],
+) -> dict[str, float]:
+    """Six-stage curriculum for the trajectory-following task.
+
+    Builds on :func:`pose_tracking_stage` (stationary → linear-drift) and adds
+    two final stages that fade circular and figure-8 trajectories in. The
+    command term must be a :class:`TrajectoryPoseCommand` (the only one whose
+    cfg has a ``mode_probs`` attribute).
+
+    Stages, gated by ``env.common_step_counter`` against
+    ``stage_steps = (s1, s2, s3, s4, s5)``:
+
+    1. ``[0,  s1)``   stationary position — orient weight 0, target velocity 0,
+       linear mode only.
+    2. ``[s1, s2)``   stationary pose     — orient weight on, target velocity 0,
+       linear mode only.
+    3. ``[s2, s3)``   linear-drift position — orient weight 0, velocity on,
+       linear mode only.
+    4. ``[s3, s4)``   linear-drift pose   — orient weight on, velocity on,
+       linear mode only.
+    5. ``[s4, s5)``   **circle trajectories** — orient weight on, linear and
+       circle modes mixed 1:1.
+    6. ``[s5,  ∞)``   **circle + figure-8** — orient weight on, all three
+       modes mixed (linear, circle, figure-8) at 0.2 / 0.4 / 0.4.
+
+    Returns ``{"stage": float}`` so the active stage is logged via the
+    curriculum extras.
+    """
+    step = env.common_step_counter
+    s1, s2, s3, s4, s5 = stage_steps
+
+    # (stage, orient_w, vel_range, mode_probs)
+    if step < s1:
+        stage, orient_w, vel_r, mode_probs = 1, 0.0, (0.0, 0.0), (1.0, 0.0, 0.0)
+    elif step < s2:
+        stage, orient_w, vel_r, mode_probs = 2, orientation_weight, (0.0, 0.0), (1.0, 0.0, 0.0)
+    elif step < s3:
+        stage, orient_w, vel_r, mode_probs = 3, 0.0, velocity_range, (1.0, 0.0, 0.0)
+    elif step < s4:
+        stage, orient_w, vel_r, mode_probs = 4, orientation_weight, velocity_range, (1.0, 0.0, 0.0)
+    elif step < s5:
+        stage, orient_w, vel_r, mode_probs = 5, orientation_weight, velocity_range, (0.5, 0.5, 0.0)
+    else:
+        stage, orient_w, vel_r, mode_probs = 6, orientation_weight, velocity_range, (0.2, 0.4, 0.4)
+
+    _set_orientation_weight(env, orientation_term_name, orient_w)
+
+    cmd_cfg = env.command_manager.get_term(command_name).cfg
+    _set_velocity_range(cmd_cfg, vel_r)
+    if cmd_cfg.mode_probs != mode_probs:
+        cmd_cfg.mode_probs = mode_probs
 
     return {"stage": float(stage)}

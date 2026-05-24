@@ -264,3 +264,125 @@ class EEPoseTrackingEnvCfg(ManagerBasedRLEnvCfg):
         # simulation
         self.sim.dt = 1.0 / 60.0
         self.sim.render_interval = self.decimation
+
+
+##
+# Trajectory-tracking variant: circle + figure-8 in addition to linear drift.
+##
+
+
+@configclass
+class TrajectoryCommandsCfg:
+    """Pose command parameterised as a linear / circle / figure-8 trajectory."""
+
+    ee_pose = mdp.TrajectoryPoseCommandCfg(
+        asset_name="robot",
+        body_name=MISSING,
+        resampling_time_range=(4.0, 4.0),
+        debug_vis=True,
+        make_quat_unique=True,
+        # ``mode_probs`` is mutated by ``trajectory_tracking_stage`` — the
+        # default here is the final-stage mix and is what eval / play sees.
+        mode_probs=(0.2, 0.4, 0.4),
+        ranges=mdp.TrajectoryPoseCommandCfg.Ranges(
+            pos_x=(0.40, 0.60),
+            pos_y=(-0.15, 0.15),
+            pos_z=(0.20, 0.45),
+            roll=(0.0, 0.0),
+            pitch=MISSING,
+            yaw=(-3.14, 3.14),
+            vel_x=(-0.05, 0.05),
+            vel_y=(-0.05, 0.05),
+            vel_z=(-0.05, 0.05),
+            # 5-10 cm radius / amplitude — keeps the trajectory inside the
+            # nominal workspace given the tightened anchor ranges above.
+            amplitude=(0.05, 0.10),
+            # Roughly one period per 2-4 s (2π/4 ≈ 1.57 to 2π/2 ≈ 3.14 rad/s).
+            omega=(1.5, 3.0),
+        ),
+    )
+
+
+@configclass
+class TrajectoryObservationsCfg(ObservationsCfg):
+    """Trajectory variant additionally exposes the target's velocity."""
+
+    @configclass
+    class PolicyCfg(ObservationsCfg.PolicyCfg):
+        # Adding the instantaneous trajectory velocity removes the need for
+        # the policy to differentiate the (noised) pose command over time.
+        target_velocity = ObsTerm(
+            func=mdp.target_velocity,
+            params={"command_name": "ee_pose"},
+            noise=Unoise(n_min=-0.005, n_max=0.005),
+        )
+
+    policy: PolicyCfg = PolicyCfg()
+
+
+@configclass
+class TrajectoryRewardsCfg(RewardsCfg):
+    """Reward variant with the settling gate effectively disabled.
+
+    Trajectory tracking is *continuous* — we grade the policy on every step
+    of the command interval, not just the final 2 s. We do that by setting
+    ``settle_window`` to the full resampling interval so the settling mask
+    is always 1.
+    """
+
+    def __post_init__(self):
+        for term in (
+            self.end_effector_position_tracking,
+            self.end_effector_position_tracking_fine_grained,
+            self.end_effector_orientation_tracking,
+        ):
+            term.params["settle_window"] = 4.0
+
+
+@configclass
+class TrajectoryCurriculumCfg:
+    """Six-stage curriculum: stationary → linear-drift → circle → circle+figure-8."""
+
+    pose_tracking_stage = CurrTerm(
+        func=mdp.trajectory_tracking_stage,
+        params={
+            "orientation_term_name": "end_effector_orientation_tracking",
+            "command_name": "ee_pose",
+            "orientation_weight": -0.1,
+            "velocity_range": (-0.05, 0.05),
+            # Stages 1-4 mirror the master curriculum; stages 5+6 ramp in
+            # circle and figure-8 trajectories.
+            "stage_steps": (1500, 3000, 4500, 6000, 7500),
+        },
+    )
+
+    action_rate = CurrTerm(
+        func=mdp.modify_reward_weight,
+        params={"term_name": "action_rate", "weight": -5.0e-3, "num_steps": 6000},
+    )
+    joint_vel = CurrTerm(
+        func=mdp.modify_reward_weight,
+        params={"term_name": "joint_vel", "weight": -1.0e-3, "num_steps": 6000},
+    )
+
+
+@configclass
+class EETrajectoryTrackingEnvCfg(EEPoseTrackingEnvCfg):
+    """Robot-agnostic config for the trajectory-tracking task.
+
+    Subclasses :class:`EEPoseTrackingEnvCfg` and swaps in the trajectory
+    command, target-velocity observation, and 6-stage curriculum. Robot
+    specialisations (e.g. Franka) still need to fill in the EE body name,
+    pose-command pitch, and the arm action term.
+    """
+
+    commands: TrajectoryCommandsCfg = TrajectoryCommandsCfg()
+    observations: TrajectoryObservationsCfg = TrajectoryObservationsCfg()
+    rewards: TrajectoryRewardsCfg = TrajectoryRewardsCfg()
+    curriculum: TrajectoryCurriculumCfg = TrajectoryCurriculumCfg()
+
+    def __post_init__(self):
+        super().__post_init__()
+        # Episodes hold ~3 command intervals — enough to see a couple of
+        # trajectory periods at the lower end of omega.
+        self.episode_length_s = 12.0

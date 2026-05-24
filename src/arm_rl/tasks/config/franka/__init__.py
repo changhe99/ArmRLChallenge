@@ -35,3 +35,28 @@ gym.register(
         "rsl_rl_cfg_entry_point": f"{agents.__name__}.rsl_rl_ppo_cfg:FrankaEEPoseTrackingPPORunnerCfg",
     },
 )
+
+
+##
+# Trajectory tracking — circle + figure-8, builds on the master pose task.
+##
+
+gym.register(
+    id="Isaac-EE-Trajectory-Tracking-Franka-v0",
+    entry_point="isaaclab.envs:ManagerBasedRLEnv",
+    disable_env_checker=True,
+    kwargs={
+        "env_cfg_entry_point": f"{__name__}.joint_pos_env_cfg:FrankaEETrajectoryTrackingEnvCfg",
+        "rsl_rl_cfg_entry_point": f"{agents.__name__}.rsl_rl_ppo_cfg:FrankaEETrajectoryTrackingPPORunnerCfg",
+    },
+)
+
+gym.register(
+    id="Isaac-EE-Trajectory-Tracking-Franka-Play-v0",
+    entry_point="isaaclab.envs:ManagerBasedRLEnv",
+    disable_env_checker=True,
+    kwargs={
+        "env_cfg_entry_point": f"{__name__}.joint_pos_env_cfg:FrankaEETrajectoryTrackingEnvCfg_PLAY",
+        "rsl_rl_cfg_entry_point": f"{agents.__name__}.rsl_rl_ppo_cfg:FrankaEETrajectoryTrackingPPORunnerCfg",
+    },
+)

@@ -39,3 +39,19 @@ class FrankaEEPoseTrackingPPORunnerCfg(RslRlOnPolicyRunnerCfg):
         desired_kl=0.01,
         max_grad_norm=1.0,
     )
+
+
+@configclass
+class FrankaEETrajectoryTrackingPPORunnerCfg(FrankaEEPoseTrackingPPORunnerCfg):
+    """PPO runner cfg for trajectory tracking.
+
+    Same hyperparameters as the master pose-tracking runner; only the
+    experiment name and iteration budget differ. Logs land in their own
+    directory so checkpoints / tensorboard runs are separate, and the
+    iteration budget is raised to cover the two extra curriculum stages
+    (5 and 6) that the trajectory task adds on top of the master 4-stage
+    curriculum.
+    """
+
+    experiment_name = "franka_ee_trajectory_tracking"
+    max_iterations = 6000
