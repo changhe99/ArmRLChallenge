@@ -76,3 +76,59 @@ def orientation_command_error(
     des_quat_w = quat_mul(asset.data.root_quat_w, des_quat_b)
     curr_quat_w = asset.data.body_quat_w[:, asset_cfg.body_ids[0]]  # type: ignore[index]
     return quat_error_magnitude(curr_quat_w, des_quat_w)
+
+
+def _settling_mask(
+    env: ManagerBasedRLEnv,
+    command_name: str,
+    settle_window: float,
+) -> torch.Tensor:
+    """Per-env float mask, 1.0 in the final ``settle_window`` s before resample.
+
+    Reads ``time_left`` (the per-env timer maintained by ``CommandTerm`` —
+    decreases each control step, refilled on resample) and returns
+    ``(time_left <= settle_window).float()``. Used by the settling reward
+    variants below to zero out their per-step error outside the window.
+    """
+    cmd_term = env.command_manager.get_term(command_name)
+    return (cmd_term.time_left <= settle_window).float()
+
+
+def position_command_error_settling(
+    env: ManagerBasedRLEnv,
+    command_name: str,
+    asset_cfg: SceneEntityCfg,
+    settle_window: float = 2.0,
+) -> torch.Tensor:
+    """:func:`position_command_error`, gated to the final ``settle_window`` s.
+
+    The L2 EE-target distance is multiplied by a per-env 0/1 mask that turns
+    on only when ``time_left <= settle_window``. Pair with a negative weight.
+    Use when you want the policy graded on where the EE *ends up* at the end
+    of each command interval rather than the integral of its tracking error.
+    """
+    base = position_command_error(env, command_name, asset_cfg)
+    return base * _settling_mask(env, command_name, settle_window)
+
+
+def position_command_error_tanh_settling(
+    env: ManagerBasedRLEnv,
+    std: float,
+    command_name: str,
+    asset_cfg: SceneEntityCfg,
+    settle_window: float = 2.0,
+) -> torch.Tensor:
+    """:func:`position_command_error_tanh`, gated to the final ``settle_window`` s."""
+    base = position_command_error_tanh(env, std, command_name, asset_cfg)
+    return base * _settling_mask(env, command_name, settle_window)
+
+
+def orientation_command_error_settling(
+    env: ManagerBasedRLEnv,
+    command_name: str,
+    asset_cfg: SceneEntityCfg,
+    settle_window: float = 2.0,
+) -> torch.Tensor:
+    """:func:`orientation_command_error`, gated to the final ``settle_window`` s."""
+    base = orientation_command_error(env, command_name, asset_cfg)
+    return base * _settling_mask(env, command_name, settle_window)

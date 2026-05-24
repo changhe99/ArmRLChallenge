@@ -152,22 +152,38 @@ class RewardsCfg:
     """Reward terms — tracking task + light action regularisation."""
 
     # -- task: end-effector pose tracking
-    # body_names are MISSING so a subclass can point them at the right link
-    # (e.g. "panda_hand" for Franka, "ee_link" for UR10).
+    # Settling variants — tracking error is only credited during the final
+    # ``settle_window`` seconds of each 4 s command interval, so the policy is
+    # graded on where the EE *ends up* rather than the integral of its
+    # transient error. body_names are MISSING so a subclass can point them at
+    # the right link (e.g. "panda_hand" for Franka, "ee_link" for UR10).
     end_effector_position_tracking = RewTerm(
-        func=mdp.position_command_error,
+        func=mdp.position_command_error_settling,
         weight=-0.2,
-        params={"asset_cfg": SceneEntityCfg("robot", body_names=MISSING), "command_name": "ee_pose"},
+        params={
+            "asset_cfg": SceneEntityCfg("robot", body_names=MISSING),
+            "command_name": "ee_pose",
+            "settle_window": 2.0,
+        },
     )
     end_effector_position_tracking_fine_grained = RewTerm(
-        func=mdp.position_command_error_tanh,
+        func=mdp.position_command_error_tanh_settling,
         weight=0.1,
-        params={"asset_cfg": SceneEntityCfg("robot", body_names=MISSING), "std": 0.1, "command_name": "ee_pose"},
+        params={
+            "asset_cfg": SceneEntityCfg("robot", body_names=MISSING),
+            "std": 0.1,
+            "command_name": "ee_pose",
+            "settle_window": 2.0,
+        },
     )
     end_effector_orientation_tracking = RewTerm(
-        func=mdp.orientation_command_error,
+        func=mdp.orientation_command_error_settling,
         weight=-0.1,
-        params={"asset_cfg": SceneEntityCfg("robot", body_names=MISSING), "command_name": "ee_pose"},
+        params={
+            "asset_cfg": SceneEntityCfg("robot", body_names=MISSING),
+            "command_name": "ee_pose",
+            "settle_window": 2.0,
+        },
     )
 
     # -- regularisation
@@ -188,7 +204,25 @@ class TerminationsCfg:
 
 @configclass
 class CurriculumCfg:
-    """Ramp regularisation penalties later in training to refine the tracking policy."""
+    """Four-stage task curriculum + regularisation ramps.
+
+    The task progresses through stationary position → stationary pose →
+    moving position → moving pose. The cfg defaults express the final task
+    (orientation on, target velocity on); :func:`mdp.pose_tracking_stage`
+    overrides those at runtime based on ``env.common_step_counter`` so early
+    training sees a strictly simpler task.
+    """
+
+    pose_tracking_stage = CurrTerm(
+        func=mdp.pose_tracking_stage,
+        params={
+            "orientation_term_name": "end_effector_orientation_tracking",
+            "command_name": "ee_pose",
+            "orientation_weight": -0.1,
+            "velocity_range": (-0.05, 0.05),
+            "stage_steps": (1500, 3000, 4500),
+        },
+    )
 
     action_rate = CurrTerm(
         func=mdp.modify_reward_weight,

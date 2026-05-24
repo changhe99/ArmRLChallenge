@@ -58,10 +58,19 @@ class FrankaEEPoseTrackingEnvCfg(EEPoseTrackingEnvCfg):
 
 @configclass
 class FrankaEEPoseTrackingEnvCfg_PLAY(FrankaEEPoseTrackingEnvCfg):
-    """Smaller, noise-free variant for visual evaluation / debugging."""
+    """Smaller, noise-free variant for visual evaluation / debugging.
+
+    Forces the pose-tracking curriculum to stage 4 (moving pose) from step 0
+    so eval immediately exercises the full task — otherwise the curriculum
+    would gate on ``env.common_step_counter`` and start play at stage 1
+    (stationary position), taking thousands of env steps to ramp up.
+    """
 
     def __post_init__(self):
         super().__post_init__()
         self.scene.num_envs = 50
         self.scene.env_spacing = 2.5
         self.observations.policy.enable_corruption = False
+        # Collapse all stage thresholds to 0 → step >= s1,s2,s3 from the
+        # first reset → curriculum jumps straight to stage 4 (moving pose).
+        self.curriculum.pose_tracking_stage.params["stage_steps"] = (0, 0, 0)

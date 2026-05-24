@@ -157,3 +157,178 @@ def test_franka_ee_pose_tracking_ppo_runner_cfg(simulation_app) -> None:
     assert cfg.algorithm.schedule == "adaptive"
     assert cfg.algorithm.learning_rate == pytest.approx(1.0e-3)
     assert 0.0 < cfg.algorithm.clip_param < 1.0
+
+
+# ---------------------------------------------------------------------------
+# Settling-window tracking-reward tests
+# ---------------------------------------------------------------------------
+# These exercise the per-env masking in
+# :func:`arm_rl.tasks.mdp.rewards._settling_mask` via its three public
+# consumers. They stub out the env / asset / command-manager with
+# ``SimpleNamespace`` because the reward functions only read a small,
+# duck-typed slice of those interfaces (``env.scene[name]``,
+# ``env.command_manager.get_command/get_term``, asset ``.data``).
+#
+# The tests live under the ``simulation`` marker because importing
+# ``arm_rl.tasks.mdp.rewards`` transitively pulls in ``isaaclab.utils`` which
+# imports ``pxr`` at module load — so SimulationApp has to be up first.
+
+
+def _build_mock_env(
+    time_left_values,
+    *,
+    body_pos=(1.0, 0.0, 0.0),
+    body_quat=(1.0, 0.0, 0.0, 0.0),
+    target_pos_b=(0.0, 0.0, 0.0),
+    target_quat_b=(1.0, 0.0, 0.0, 0.0),
+):
+    """Build a minimal duck-typed env for the settling reward tests.
+
+    * Root is at the world origin with identity orientation, so the base
+      frame and world frame coincide — ``target_pos_b`` and ``target_quat_b``
+      land in world unchanged.
+    * One body (index 0) on the asset, posed at ``body_pos`` / ``body_quat``.
+    * Per-env ``time_left`` driven by the input list.
+    """
+    import torch
+    from types import SimpleNamespace
+
+    num_envs = len(time_left_values)
+    device = "cpu"
+
+    root_pos_w = torch.zeros(num_envs, 3, device=device)
+    root_quat_w = torch.zeros(num_envs, 4, device=device)
+    root_quat_w[:, 0] = 1.0  # identity (w, x, y, z)
+
+    body_pos_w = torch.tensor(body_pos, device=device).expand(num_envs, 1, 3).clone()
+    body_quat_w = torch.tensor(body_quat, device=device).expand(num_envs, 1, 4).clone()
+
+    robot = SimpleNamespace(
+        data=SimpleNamespace(
+            root_pos_w=root_pos_w,
+            root_quat_w=root_quat_w,
+            body_pos_w=body_pos_w,
+            body_quat_w=body_quat_w,
+        )
+    )
+
+    command = torch.zeros(num_envs, 7, device=device)
+    command[:, :3] = torch.tensor(target_pos_b, device=device)
+    command[:, 3:7] = torch.tensor(target_quat_b, device=device)
+
+    time_left = torch.tensor(time_left_values, device=device, dtype=torch.float32)
+    cmd_term = SimpleNamespace(time_left=time_left, command=command)
+    command_manager = SimpleNamespace(
+        get_term=lambda name: cmd_term,
+        get_command=lambda name: command,
+    )
+    asset_cfg = SimpleNamespace(name="robot", body_ids=[0])
+    env = SimpleNamespace(scene={"robot": robot}, command_manager=command_manager)
+    return env, asset_cfg
+
+
+def test_position_settling_masks_outside_window(simulation_app) -> None:
+    """Position tracking error is multiplied by 1 inside the window, 0 outside.
+
+    With ``settle_window=2.0`` and ``time_left=[3.0, 2.0, 1.0, 0.5]``, the
+    mask is ``[False, True, True, True]``. Compare against the un-gated
+    function to make sure the only change is the mask.
+    """
+    import torch
+
+    from arm_rl.tasks.mdp.rewards import position_command_error, position_command_error_settling
+
+    env, asset_cfg = _build_mock_env([3.0, 2.0, 1.0, 0.5])
+
+    base = position_command_error(env, "ee_pose", asset_cfg)
+    expected = base * torch.tensor([0.0, 1.0, 1.0, 1.0])
+    result = position_command_error_settling(env, "ee_pose", asset_cfg, settle_window=2.0)
+
+    # Sanity: the base error itself must be the EE-to-target distance (1 m).
+    assert torch.allclose(base, torch.ones(4))
+    assert torch.allclose(result, expected)
+    # And the masked-out env truly is zero (catches a subtle bug where the
+    # mask is applied but to the wrong axis / broadcasted incorrectly).
+    assert result[0].item() == 0.0
+
+
+def test_position_tanh_settling_masks_outside_window(simulation_app) -> None:
+    """The tanh shaping variant respects the same per-env mask."""
+    import torch
+
+    from arm_rl.tasks.mdp.rewards import (
+        position_command_error_tanh,
+        position_command_error_tanh_settling,
+    )
+
+    env, asset_cfg = _build_mock_env([10.0, 1.99, 1.0, 0.0])
+
+    base_tanh = position_command_error_tanh(env, std=0.1, command_name="ee_pose", asset_cfg=asset_cfg)
+    expected = base_tanh * torch.tensor([0.0, 1.0, 1.0, 1.0])
+    result = position_command_error_tanh_settling(
+        env, std=0.1, command_name="ee_pose", asset_cfg=asset_cfg, settle_window=2.0
+    )
+
+    assert torch.allclose(result, expected)
+
+
+def test_orientation_settling_masks_outside_window(simulation_app) -> None:
+    """Orientation error is gated by the same window as position error.
+
+    Body orientation is set to a 90° rotation about z so the base error is a
+    known non-zero ``pi/2`` radians (target is identity). Only the env whose
+    ``time_left`` is inside ``settle_window=1.0`` should be credited.
+    """
+    import math
+
+    import torch
+
+    from arm_rl.tasks.mdp.rewards import orientation_command_error, orientation_command_error_settling
+
+    sqrt2_over_2 = math.sqrt(2.0) / 2.0
+    env, asset_cfg = _build_mock_env(
+        [5.0, 3.0, 2.0, 0.5],
+        body_quat=(sqrt2_over_2, 0.0, 0.0, sqrt2_over_2),  # 90° about world z
+    )
+
+    base = orientation_command_error(env, "ee_pose", asset_cfg)
+    # The base error magnitude is pi/2 for every env (geometry is identical
+    # across envs; only ``time_left`` differs).
+    assert torch.allclose(base, torch.full((4,), math.pi / 2), atol=1e-5)
+
+    result = orientation_command_error_settling(env, "ee_pose", asset_cfg, settle_window=1.0)
+    expected = base * torch.tensor([0.0, 0.0, 0.0, 1.0])
+    assert torch.allclose(result, expected, atol=1e-5)
+
+
+def test_settling_window_boundary_is_inclusive(simulation_app) -> None:
+    """``time_left == settle_window`` is treated as inside the window.
+
+    The mask uses ``<=``, so the transition step where ``time_left`` hits the
+    threshold exactly should already credit the reward.
+    """
+    import torch
+
+    from arm_rl.tasks.mdp.rewards import position_command_error_settling
+
+    env, asset_cfg = _build_mock_env([2.0, 2.0, 2.0])
+    result = position_command_error_settling(env, "ee_pose", asset_cfg, settle_window=2.0)
+    # Base error is 1 m for every env; all should be credited.
+    assert torch.allclose(result, torch.ones(3))
+
+
+def test_settling_window_zero_silences_all_envs(simulation_app) -> None:
+    """``settle_window=0`` zeroes out every env unless ``time_left`` already hit 0.
+
+    Sanity check on the parameterisation: passing the smallest possible
+    window should match the un-gated reward only on the (rare) tick where the
+    timer is exactly at zero, and produce 0 everywhere else.
+    """
+    import torch
+
+    from arm_rl.tasks.mdp.rewards import position_command_error_settling
+
+    env, asset_cfg = _build_mock_env([1.0, 0.5, 0.0, 0.0])
+    result = position_command_error_settling(env, "ee_pose", asset_cfg, settle_window=0.0)
+    expected = torch.tensor([0.0, 0.0, 1.0, 1.0])  # only time_left == 0 envs
+    assert torch.allclose(result, expected)
