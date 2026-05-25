@@ -519,11 +519,11 @@ class KeypointCurriculumCfg:
 
     action_rate = CurrTerm(
         func=mdp.modify_reward_weight,
-        params={"term_name": "action_rate", "weight": -5.0e-3, "num_steps": 8000},
+        params={"term_name": "action_rate", "weight": -5.0e-3, "num_steps": 20000},
     )
     joint_vel = CurrTerm(
         func=mdp.modify_reward_weight,
-        params={"term_name": "joint_vel", "weight": -1.0e-3, "num_steps": 4000},
+        params={"term_name": "joint_vel", "weight": -1.0e-3, "num_steps": 20000},
     )
     pose_tracking_stage = CurrTerm(
         func=mdp.pose_tracking_stage_with_unreachable,
@@ -545,7 +545,7 @@ class KeypointCurriculumCfg:
                 (-0.45, 0.45),
                 (-0.10, 0.85),
             ),
-            "stage_steps": (4000, 8000, 12000, 16000),
+            "stage_steps": (5000, 10000, 20000, 40000),
         },
     )
 
