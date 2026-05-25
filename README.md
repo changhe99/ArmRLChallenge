@@ -3,14 +3,11 @@
 Repository for the Robotic Arm RL Tracking Challenge, tracking the end-effector position over
 time for a standardized robotic arm. This repository wraps over the isaac lab repo
 and provides a robotic arm reinforcement learning training setup for trajectory tracking.
-In addition, unreachable commands are included in the later part of the training curriculum.
-Results shows good overall tracking performance.
+In addition, unreachable commands are included in the later part of the training curriculum and testing scenarios. Results shows good overall tracking performance.
 
 ## Results
 
-### Stationary Tracking
-
-### Moving Target Tracking
+![Position Tracking Demo](media/position_tracking_demo.gif)
 
 ## Installation
 
