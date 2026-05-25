@@ -7,7 +7,7 @@ In addition, unreachable commands are included in the later part of the training
 
 ## Results
 
-![Position Tracking Demo](media/position_tracking_demo.gif)
+![Position Tracking Demo](media/position_tracking_demo_compressed.gif)
 
 ## Installation
 
