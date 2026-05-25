@@ -326,3 +326,36 @@ class KeypointPoseCommandCfg(UniformPoseCommandCfg):
 
     cube_size: float = _keypoint.CUBE_SIDE_LENGTH
     """Side length of the keypoint cube in metres (paper default: 0.3)."""
+
+
+class KeypointPoseWithVelocityCommand(UniformPoseWithVelocityCommand):
+    """Drifting keypoint pose command — combines drift + keypoint observation.
+
+    Pairs the constant-velocity drift of
+    :class:`UniformPoseWithVelocityCommand` with the cube-corner observation
+    of :class:`KeypointPoseCommand`. ``pose_command_b`` is updated the same
+    way the velocity command does; ``command`` returns the 9-d keypoint
+    encoding of that (drifting) pose. Used by the moving-target keypoint
+    play env where we want a visibly translating target instead of a
+    stationary one.
+    """
+
+    cfg: "KeypointPoseWithVelocityCommandCfg"
+
+    @property
+    def command(self) -> torch.Tensor:
+        """Drifting target as 3 cube-corner keypoints. Shape ``(num_envs, 9)``."""
+        keypoints_b = _keypoint.pose_to_keypoints(
+            self.pose_command_b, side_length=self.cfg.cube_size
+        )
+        return keypoints_b.reshape(self.num_envs, _keypoint.NUM_KEYPOINTS * 3)
+
+
+@configclass
+class KeypointPoseWithVelocityCommandCfg(UniformPoseWithVelocityCommandCfg):
+    """Configuration for :class:`KeypointPoseWithVelocityCommand`."""
+
+    class_type: type = KeypointPoseWithVelocityCommand
+
+    cube_size: float = _keypoint.CUBE_SIDE_LENGTH
+    """Side length of the keypoint cube in metres (paper default: 0.3)."""

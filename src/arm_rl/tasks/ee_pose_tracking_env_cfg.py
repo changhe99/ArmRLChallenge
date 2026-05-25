@@ -519,11 +519,11 @@ class KeypointCurriculumCfg:
 
     action_rate = CurrTerm(
         func=mdp.modify_reward_weight,
-        params={"term_name": "action_rate", "weight": -5.0e-3, "num_steps": 1500},
+        params={"term_name": "action_rate", "weight": -5.0e-3, "num_steps": 8000},
     )
     joint_vel = CurrTerm(
         func=mdp.modify_reward_weight,
-        params={"term_name": "joint_vel", "weight": -1.0e-3, "num_steps": 1500},
+        params={"term_name": "joint_vel", "weight": -1.0e-3, "num_steps": 4000},
     )
     pose_tracking_stage = CurrTerm(
         func=mdp.pose_tracking_stage_with_unreachable,
@@ -545,8 +545,42 @@ class KeypointCurriculumCfg:
                 (-0.45, 0.45),
                 (-0.10, 0.85),
             ),
-            "stage_steps": (1500, 3000, 4500, 6000),
+            "stage_steps": (4000, 8000, 12000, 16000),
         },
+    )
+
+
+@configclass
+class KeypointMovingCommandsCfg:
+    """Drifting-target variant of :class:`KeypointCommandsCfg`.
+
+    Same sampling region and resample cadence as the stationary keypoint
+    cfg, plus per-axis linear-velocity ranges so the target translates
+    between resamples. Backed by
+    :class:`mdp.KeypointPoseWithVelocityCommand`, which combines
+    :class:`UniformPoseWithVelocityCommand`'s drift with the keypoint
+    observation override. Used by the moving-target keypoint *play* env
+    — train still uses the stationary :class:`KeypointCommandsCfg`
+    because the keypoint task focuses on the representation, not on
+    tracking motion.
+    """
+
+    ee_pose = mdp.KeypointPoseWithVelocityCommandCfg(
+        asset_name="robot",
+        body_name=MISSING,
+        resampling_time_range=(4.0, 4.0),
+        debug_vis=True,
+        ranges=mdp.KeypointPoseWithVelocityCommandCfg.Ranges(
+            pos_x=(0.35, 0.65),
+            pos_y=(-0.20, 0.20),
+            pos_z=(0.15, 0.50),
+            roll=(0.0, 0.0),
+            pitch=MISSING,
+            yaw=(-3.14, 3.14),
+            vel_x=(-0.05, 0.05),
+            vel_y=(-0.05, 0.05),
+            vel_z=(-0.05, 0.05),
+        ),
     )
 
 
@@ -572,3 +606,23 @@ class EEKeypointTrackingEnvCfg(EEPoseTrackingEnvCfg):
 
     commands: KeypointCommandsCfg = KeypointCommandsCfg()
     curriculum: KeypointCurriculumCfg = KeypointCurriculumCfg()
+
+
+@configclass
+class EEKeypointMovingTrackingEnvCfg(EEKeypointTrackingEnvCfg):
+    """Keypoint env variant with a drifting target.
+
+    Swaps the stationary :class:`KeypointCommandsCfg` for
+    :class:`KeypointMovingCommandsCfg` so the keypoint observation now
+    encodes a translating target. Everything else (rewards, observations,
+    curriculum) is inherited from :class:`EEKeypointTrackingEnvCfg` — the
+    curriculum's ``velocity_range`` argument now actually takes effect
+    because the moving cmd's ranges expose ``vel_x/y/z``.
+
+    Intended for play / eval: lets the operator visually confirm the
+    policy tracks a moving keypoint target rather than a sequence of
+    static waypoints. Robot specialisations still need to fill in the EE
+    body name, pose-command pitch, and the arm action term.
+    """
+
+    commands: KeypointMovingCommandsCfg = KeypointMovingCommandsCfg()

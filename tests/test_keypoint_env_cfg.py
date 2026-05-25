@@ -25,12 +25,16 @@ import pytest
 
 TRAIN_ID = "Isaac-EE-Keypoint-Tracking-Franka-v0"
 PLAY_ID = "Isaac-EE-Keypoint-Tracking-Franka-Play-v0"
+MOVING_PLAY_ID = "Isaac-EE-Keypoint-Tracking-Franka-Moving-Play-v0"
 
 EXPECTED_TRAIN_ENV_CFG = (
     "arm_rl.tasks.config.franka.joint_pos_env_cfg:FrankaEEKeypointTrackingEnvCfg"
 )
 EXPECTED_PLAY_ENV_CFG = (
     "arm_rl.tasks.config.franka.joint_pos_env_cfg:FrankaEEKeypointTrackingEnvCfg_PLAY"
+)
+EXPECTED_MOVING_PLAY_ENV_CFG = (
+    "arm_rl.tasks.config.franka.joint_pos_env_cfg:FrankaEEKeypointMovingTrackingEnvCfg_PLAY"
 )
 EXPECTED_PPO_RUNNER_CFG = (
     "arm_rl.tasks.config.franka.agents.rsl_rl_ppo_cfg:FrankaEEKeypointTrackingPPORunnerCfg"
@@ -132,6 +136,136 @@ def test_franka_keypoint_cfg_inherits_from_base() -> None:
     assert _base_names(classes["FrankaEEKeypointTrackingEnvCfg_PLAY"]) == [
         "FrankaEEKeypointTrackingEnvCfg"
     ]
+
+
+def test_moving_play_id_is_registered(gym_registry) -> None:
+    """The new moving-target keypoint play env is registered under its own ID."""
+    assert MOVING_PLAY_ID in gym_registry
+
+
+def test_moving_play_id_entry_points(gym_registry) -> None:
+    """Moving play env points at the moving-play cfg + the shared PPO runner cfg."""
+    spec = gym_registry[MOVING_PLAY_ID]
+    assert spec.kwargs["env_cfg_entry_point"] == EXPECTED_MOVING_PLAY_ENV_CFG
+    assert spec.kwargs["rsl_rl_cfg_entry_point"] == EXPECTED_PPO_RUNNER_CFG
+
+
+def test_moving_play_env_cfg_uses_moving_keypoint_command() -> None:
+    """Moving play env's robot-agnostic base swaps in ``KeypointMovingCommandsCfg``.
+
+    The moving keypoint cmd is what gives the play env an actually-drifting
+    target — without it the curriculum's ``velocity_range`` is a no-op (the
+    stationary keypoint cmd has no ``vel_*`` fields).
+    """
+    classes = _classes("arm_rl.tasks.ee_pose_tracking_env_cfg")
+    assert "KeypointMovingCommandsCfg" in classes
+    assert "EEKeypointMovingTrackingEnvCfg" in classes
+    assert _base_names(classes["EEKeypointMovingTrackingEnvCfg"]) == [
+        "EEKeypointTrackingEnvCfg"
+    ]
+    # The base cfg's ``commands`` field defaults to KeypointMovingCommandsCfg().
+    cls = classes["EEKeypointMovingTrackingEnvCfg"]
+    annotated = [
+        node
+        for node in cls.body
+        if isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name)
+    ]
+    cmd_assign = next(a for a in annotated if a.target.id == "commands")
+    assert isinstance(cmd_assign.annotation, ast.Name)
+    assert cmd_assign.annotation.id == "KeypointMovingCommandsCfg"
+
+
+def test_moving_keypoint_commands_cfg_has_velocity_ranges() -> None:
+    """The drifting cmd's ranges must expose vel_x/y/z — otherwise curriculum is a no-op."""
+    src = _module_path("arm_rl.tasks.ee_pose_tracking_env_cfg").read_text()
+    tree = ast.parse(src)
+    cls = next(
+        n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "KeypointMovingCommandsCfg"
+    )
+    # Find ee_pose = mdp.KeypointPoseWithVelocityCommandCfg(...) and check the
+    # ``ranges=`` kwarg's keyword list.
+    for node in cls.body:
+        if not (isinstance(node, ast.Assign) and len(node.targets) == 1):
+            continue
+        t = node.targets[0]
+        if not (isinstance(t, ast.Name) and t.id == "ee_pose"):
+            continue
+        call = node.value
+        assert isinstance(call, ast.Call)
+        # The cfg type matters — needs to be the velocity-aware variant.
+        assert isinstance(call.func, ast.Attribute)
+        assert call.func.attr == "KeypointPoseWithVelocityCommandCfg"
+        # Pull the Ranges(...) constructor call out of the ``ranges=`` kwarg.
+        ranges_kw = next(kw for kw in call.keywords if kw.arg == "ranges")
+        assert isinstance(ranges_kw.value, ast.Call)
+        range_keys = {kw.arg for kw in ranges_kw.value.keywords}
+        for axis in ("vel_x", "vel_y", "vel_z"):
+            assert axis in range_keys, f"KeypointMovingCommandsCfg.ranges missing {axis}"
+        return
+    pytest.fail("ee_pose attribute not found on KeypointMovingCommandsCfg")
+
+
+def test_franka_moving_play_cfg_inherits_from_moving_base() -> None:
+    """Franka moving-play cfg subclasses the robot-agnostic moving keypoint env."""
+    classes = _classes("arm_rl.tasks.config.franka.joint_pos_env_cfg")
+    assert "FrankaEEKeypointMovingTrackingEnvCfg_PLAY" in classes
+    assert _base_names(classes["FrankaEEKeypointMovingTrackingEnvCfg_PLAY"]) == [
+        "EEKeypointMovingTrackingEnvCfg"
+    ]
+
+
+def test_franka_moving_play_collapses_stage_steps_to_zero() -> None:
+    """Moving play env forces stage 5 from step 0 so drift + unreachable both engage."""
+    classes = _classes("arm_rl.tasks.config.franka.joint_pos_env_cfg")
+    cls = classes["FrankaEEKeypointMovingTrackingEnvCfg_PLAY"]
+    for fn in cls.body:
+        if not (isinstance(fn, ast.FunctionDef) and fn.name == "__post_init__"):
+            continue
+        for stmt in fn.body:
+            if not (isinstance(stmt, ast.Assign) and len(stmt.targets) == 1):
+                continue
+            tgt = stmt.targets[0]
+            if not (isinstance(tgt, ast.Subscript) and isinstance(tgt.slice, ast.Constant)):
+                continue
+            if tgt.slice.value != "stage_steps":
+                continue
+            assert isinstance(stmt.value, ast.Tuple)
+            assert [e.value for e in stmt.value.elts if isinstance(e, ast.Constant)] == [0, 0, 0, 0]
+            return
+    pytest.fail("stage_steps override not found on FrankaEEKeypointMovingTrackingEnvCfg_PLAY")
+
+
+def test_franka_keypoint_play_collapses_stage_steps_to_zero() -> None:
+    """Play variant forces the curriculum to stage 5 (unreachable targets).
+
+    Without this override, ``play`` would gate on
+    ``env.common_step_counter`` and start at stage 1 (stationary,
+    reachable-only) — eval would have to wait 1500 env steps just to see
+    the orientation target turn on, and another 4500 to see any
+    out-of-reach commands. AST-checking the literal keeps SimulationApp
+    out of the test loop.
+    """
+    classes = _classes("arm_rl.tasks.config.franka.joint_pos_env_cfg")
+    cls = classes["FrankaEEKeypointTrackingEnvCfg_PLAY"]
+
+    # Locate the __post_init__ assignment:
+    #     self.curriculum.pose_tracking_stage.params["stage_steps"] = (0, 0, 0, 0)
+    for fn in cls.body:
+        if not (isinstance(fn, ast.FunctionDef) and fn.name == "__post_init__"):
+            continue
+        for stmt in fn.body:
+            if not (isinstance(stmt, ast.Assign) and len(stmt.targets) == 1):
+                continue
+            tgt = stmt.targets[0]
+            if not (isinstance(tgt, ast.Subscript) and isinstance(tgt.slice, ast.Constant)):
+                continue
+            if tgt.slice.value != "stage_steps":
+                continue
+            # The RHS should be a 4-tuple of zeros.
+            assert isinstance(stmt.value, ast.Tuple)
+            assert [e.value for e in stmt.value.elts if isinstance(e, ast.Constant)] == [0, 0, 0, 0]
+            return
+    pytest.fail("stage_steps override not found on FrankaEEKeypointTrackingEnvCfg_PLAY.__post_init__")
 
 
 def test_franka_keypoint_ppo_runner_defined() -> None:

@@ -24,6 +24,7 @@ from isaaclab_assets import FRANKA_PANDA_CFG
 
 from arm_rl.tasks import mdp
 from arm_rl.tasks.ee_pose_tracking_env_cfg import (
+    EEKeypointMovingTrackingEnvCfg,
     EEKeypointTrackingEnvCfg,
     EEPoseTrackingEnvCfg,
     EETrajectoryTrackingEnvCfg,
@@ -190,9 +191,12 @@ class FrankaEEKeypointTrackingEnvCfg(EEKeypointTrackingEnvCfg):
 class FrankaEEKeypointTrackingEnvCfg_PLAY(FrankaEEKeypointTrackingEnvCfg):
     """Smaller, noise-free keypoint variant for visual evaluation.
 
-    Drops the orientation-weight warm-up so eval immediately exercises
-    the full keypoint pose task instead of the position-only warm-up
-    stage.
+    Forces the pose-tracking curriculum to stage 5 (moving pose with
+    unreachable targets) from step 0 so eval immediately exercises the
+    full keypoint pose task, including a fraction of out-of-reach
+    targets — otherwise the curriculum would gate on
+    ``env.common_step_counter`` and start play at stage 1 (stationary
+    position, reachable only).
     """
 
     def __post_init__(self):
@@ -200,5 +204,58 @@ class FrankaEEKeypointTrackingEnvCfg_PLAY(FrankaEEKeypointTrackingEnvCfg):
         self.scene.num_envs = 50
         self.scene.env_spacing = 2.5
         self.observations.policy.enable_corruption = False
-        # ``num_steps=0`` means the orientation weight is applied from
-        # step 0 — skip the position-only warm-up at play-time.
+        # Collapse all stage thresholds to 0 → step >= s1..s4 from the
+        # first reset → curriculum jumps straight to stage 5, which swaps
+        # the cmd's position ranges to ``unreachable_pos_ranges`` so a
+        # fraction of resampled targets sit past the Franka's reach.
+        self.curriculum.pose_tracking_stage.params["stage_steps"] = (0, 0, 0, 0)
+
+
+@configclass
+class FrankaEEKeypointMovingTrackingEnvCfg_PLAY(EEKeypointMovingTrackingEnvCfg):
+    """Keypoint play variant with a *moving* target.
+
+    Same Franka articulation, joint-position control, and EE body name as
+    :class:`FrankaEEKeypointTrackingEnvCfg_PLAY` — the only differences are
+    the command (drifting keypoint cmd instead of stationary) and the
+    curriculum collapse (forced to stage 5 so velocity drift and unreachable
+    sampling are both active from step 0). Use this when you want to
+    visually confirm the policy tracks a moving keypoint target.
+    """
+
+    def __post_init__(self):
+        super().__post_init__()
+
+        self.scene.robot = FRANKA_PANDA_CFG.replace(prim_path="{ENV_REGEX_NS}/Robot")
+
+        ee_body = ["panda_hand"]
+        self.rewards.end_effector_position_tracking.params[
+            "asset_cfg"
+        ].body_names = ee_body
+        self.rewards.end_effector_position_tracking_fine_grained.params[
+            "asset_cfg"
+        ].body_names = ee_body
+        self.rewards.end_effector_orientation_tracking.params[
+            "asset_cfg"
+        ].body_names = ee_body
+
+        self.actions.arm_action = mdp.JointPositionActionCfg(
+            asset_name="robot",
+            joint_names=["panda_joint.*"],
+            scale=0.5,
+            use_default_offset=True,
+        )
+
+        self.commands.ee_pose.body_name = "panda_hand"
+        self.commands.ee_pose.ranges.pitch = (math.pi, math.pi)
+
+        # Play sizing + no obs noise — match the stationary play variant.
+        self.scene.num_envs = 50
+        self.scene.env_spacing = 2.5
+        self.observations.policy.enable_corruption = False
+
+        # Force stage 5 from step 0 so the curriculum's ``velocity_range``
+        # ramp takes effect immediately (it now reaches the cmd because
+        # KeypointPoseWithVelocityCommandCfg.ranges exposes vel_x/y/z) AND
+        # the position-sampling region expands to ``unreachable_pos_ranges``.
+        self.curriculum.pose_tracking_stage.params["stage_steps"] = (0, 0, 0, 0)
