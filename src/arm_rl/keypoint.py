@@ -94,6 +94,56 @@ def pose_to_keypoints(
     return pos.unsqueeze(-2) + rotated
 
 
+def keypoint_tracking_error(
+    current_pose: torch.Tensor,
+    target_pose: torch.Tensor,
+    side_length: float = CUBE_SIDE_LENGTH,
+    reduction: str = "mean",
+) -> torch.Tensor:
+    """Per-keypoint L2 tracking error between two ``(pos, quat)`` poses.
+
+    Implements the keypoint tracking error from
+    https://arxiv.org/pdf/2409.16048 (Portela et al. 2024): the two poses
+    are each materialised as :data:`NUM_KEYPOINTS` cube-corner keypoints
+    via :func:`pose_to_keypoints`, and the error is the (mean / sum) of
+    per-keypoint Euclidean distances in the shared frame.
+
+    Because the keypoints sit off the pose origin, a pure rotation
+    mismatch between ``current_pose`` and ``target_pose`` shows up as
+    *position* error at the corners — so a single positive scalar
+    captures both translation and orientation deviation. This is what
+    lets the paper drop the explicit quaternion-error term.
+
+    Args:
+        current_pose: Shape ``(..., 7)`` — current EE pose ``(x, y, z, qw, qx, qy, qz)``.
+        target_pose: Shape ``(..., 7)`` — commanded EE pose, same frame
+            and layout as ``current_pose``.
+        side_length: Cube side length in metres. Must match the cube
+            used by the corresponding command term so the same physical
+            keypoints are compared.
+        reduction: ``"mean"`` (default) or ``"sum"`` over the
+            :data:`NUM_KEYPOINTS` keypoints. ``"none"`` returns the raw
+            per-keypoint distances with shape ``(..., NUM_KEYPOINTS)``.
+
+    Returns:
+        For ``reduction="mean"`` / ``"sum"``: tensor of shape ``(...,)``
+        with the per-pose aggregated error in metres.
+        For ``reduction="none"``: tensor of shape ``(..., NUM_KEYPOINTS)``.
+    """
+    cur_kps = pose_to_keypoints(current_pose, side_length)
+    tgt_kps = pose_to_keypoints(target_pose, side_length)
+    per_kp = torch.norm(cur_kps - tgt_kps, dim=-1)
+    if reduction == "mean":
+        return per_kp.mean(dim=-1)
+    if reduction == "sum":
+        return per_kp.sum(dim=-1)
+    if reduction == "none":
+        return per_kp
+    raise ValueError(
+        f"unknown reduction {reduction!r}; expected 'mean', 'sum', or 'none'"
+    )
+
+
 def keypoints_to_pose(
     keypoints: torch.Tensor, side_length: float = CUBE_SIDE_LENGTH
 ) -> torch.Tensor:

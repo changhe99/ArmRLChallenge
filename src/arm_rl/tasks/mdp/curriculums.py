@@ -10,10 +10,30 @@ if TYPE_CHECKING:
 
 
 def _set_velocity_range(cmd_cfg, velocity_range: tuple[float, float]) -> None:
+    # KeypointPoseCommandCfg.ranges (UniformPoseCommandCfg.Ranges) has no
+    # vel_* fields — the keypoint target is stationary. The curriculum
+    # functions still pass velocity_range so a single function works for
+    # both moving and stationary commands; here we silently skip when the
+    # cmd does not expose velocity ranges.
+    if not hasattr(cmd_cfg.ranges, "vel_x"):
+        return
     if cmd_cfg.ranges.vel_x != velocity_range:
         cmd_cfg.ranges.vel_x = velocity_range
         cmd_cfg.ranges.vel_y = velocity_range
         cmd_cfg.ranges.vel_z = velocity_range
+
+
+def _set_pos_ranges(
+    cmd_cfg,
+    pos_ranges: tuple[tuple[float, float], tuple[float, float], tuple[float, float]],
+) -> None:
+    px, py, pz = pos_ranges
+    if cmd_cfg.ranges.pos_x != px:
+        cmd_cfg.ranges.pos_x = px
+    if cmd_cfg.ranges.pos_y != py:
+        cmd_cfg.ranges.pos_y = py
+    if cmd_cfg.ranges.pos_z != pz:
+        cmd_cfg.ranges.pos_z = pz
 
 
 def _set_orientation_weight(env: "ManagerBasedRLEnv", term_name: str, weight: float) -> None:
@@ -64,6 +84,67 @@ def pose_tracking_stage(
 
     cmd_cfg = env.command_manager.get_term(command_name).cfg
     _set_velocity_range(cmd_cfg, vel_r)
+
+    return {"stage": float(stage)}
+
+
+def pose_tracking_stage_with_unreachable(
+    env: "ManagerBasedRLEnv",
+    env_ids: Sequence[int],
+    orientation_term_name: str,
+    command_name: str,
+    orientation_weight: float,
+    velocity_range: tuple[float, float],
+    reachable_pos_ranges: tuple[
+        tuple[float, float], tuple[float, float], tuple[float, float]
+    ],
+    unreachable_pos_ranges: tuple[
+        tuple[float, float], tuple[float, float], tuple[float, float]
+    ],
+    stage_steps: tuple[int, int, int, int],
+) -> dict[str, float]:
+    """Five-stage variant of :func:`pose_tracking_stage` with an unreachable tail.
+
+    Stages 1-4 mirror :func:`pose_tracking_stage` exactly (the command term keeps
+    sampling inside ``reachable_pos_ranges``). Stage 5 widens the pose-command
+    position ranges to ``unreachable_pos_ranges``, so a fraction of resampled
+    targets sit outside the robot's workspace. This teaches the policy to make
+    a best-effort approach without overfitting to always-attainable goals.
+
+    Stages, gated by ``env.common_step_counter`` against
+    ``stage_steps = (s1, s2, s3, s4)``:
+
+    1. ``[0,  s1)``   stationary position — orient weight 0, target velocity 0
+    2. ``[s1, s2)``   stationary pose     — orient weight on, target velocity 0
+    3. ``[s2, s3)``   moving position     — orient weight 0, target velocity on
+    4. ``[s3, s4)``   moving pose         — orient weight on, target velocity on
+    5. ``[s4,  ∞)``   **unreachable poses** — moving pose, sampling region
+       expanded past the robot's reach.
+
+    Both ``*_pos_ranges`` args are ``(pos_x, pos_y, pos_z)`` tuples in the robot
+    root frame. They are mutated onto the command term's ``ranges`` and take
+    effect at the next resample (same pattern as
+    :func:`_set_velocity_range`).
+    """
+    step = env.common_step_counter
+    s1, s2, s3, s4 = stage_steps
+
+    if step < s1:
+        stage, orient_w, vel_r, pos_r = 1, 0.0, (0.0, 0.0), reachable_pos_ranges
+    elif step < s2:
+        stage, orient_w, vel_r, pos_r = 2, orientation_weight, (0.0, 0.0), reachable_pos_ranges
+    elif step < s3:
+        stage, orient_w, vel_r, pos_r = 3, 0.0, velocity_range, reachable_pos_ranges
+    elif step < s4:
+        stage, orient_w, vel_r, pos_r = 4, orientation_weight, velocity_range, reachable_pos_ranges
+    else:
+        stage, orient_w, vel_r, pos_r = 5, orientation_weight, velocity_range, unreachable_pos_ranges
+
+    _set_orientation_weight(env, orientation_term_name, orient_w)
+
+    cmd_cfg = env.command_manager.get_term(command_name).cfg
+    _set_velocity_range(cmd_cfg, vel_r)
+    _set_pos_ranges(cmd_cfg, pos_r)
 
     return {"stage": float(stage)}
 

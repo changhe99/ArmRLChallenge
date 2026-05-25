@@ -55,3 +55,17 @@ class FrankaEETrajectoryTrackingPPORunnerCfg(FrankaEEPoseTrackingPPORunnerCfg):
 
     experiment_name = "franka_ee_trajectory_tracking"
     max_iterations = 6000
+
+
+@configclass
+class FrankaEEKeypointTrackingPPORunnerCfg(FrankaEEPoseTrackingPPORunnerCfg):
+    """PPO runner cfg for keypoint-encoded pose tracking.
+
+    Same hyperparameters as the master pose-tracking runner — only the
+    experiment name differs so checkpoints / tensorboard runs land in
+    their own directory. The policy observation is 1 element larger
+    (9-d keypoints vs. 7-d pose), well within the [64, 64] MLP's
+    capacity, so no architectural changes are needed.
+    """
+
+    experiment_name = "franka_ee_keypoint_tracking"

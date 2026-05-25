@@ -211,23 +211,42 @@ class TerminationsCfg:
 
 @configclass
 class CurriculumCfg:
-    """Four-stage task curriculum + regularisation ramps.
+    """Five-stage task curriculum + regularisation ramps.
 
     The task progresses through stationary position → stationary pose →
-    moving position → moving pose. The cfg defaults express the final task
-    (orientation on, target velocity on); :func:`mdp.pose_tracking_stage`
-    overrides those at runtime based on ``env.common_step_counter`` so early
-    training sees a strictly simpler task.
+    moving position → moving pose → **moving pose with unreachable targets**.
+    The cfg defaults on :class:`CommandsCfg` express stages 1-4 (sampling
+    inside the Franka workspace); :func:`mdp.pose_tracking_stage_with_unreachable`
+    overrides the orientation weight, target velocity, and pose-command
+    sampling ranges at runtime based on ``env.common_step_counter``.
+
+    Stage 5 widens the pose-command position ranges past the Franka's
+    ~0.855 m reach (and below the table) so a fraction of resampled targets
+    sit outside the workspace, training the policy to make a best-effort
+    approach rather than overfitting to always-attainable goals.
     """
 
     pose_tracking_stage = CurrTerm(
-        func=mdp.pose_tracking_stage,
+        func=mdp.pose_tracking_stage_with_unreachable,
         params={
             "orientation_term_name": "end_effector_orientation_tracking",
             "command_name": "ee_pose",
             "orientation_weight": -0.1,
             "velocity_range": (-0.05, 0.05),
-            "stage_steps": (1500, 3000, 4500),
+            # Stage 1-4 sampling region — matches CommandsCfg.ee_pose.ranges.
+            "reachable_pos_ranges": (
+                (0.35, 0.65),
+                (-0.20, 0.20),
+                (0.15, 0.50),
+            ),
+            # Stage 5 sampling region — extends past the arm's reach in +x/±y
+            # and below/above the nominal vertical window.
+            "unreachable_pos_ranges": (
+                (0.30, 0.95),
+                (-0.45, 0.45),
+                (-0.10, 0.85),
+            ),
+            "stage_steps": (1500, 3000, 4500, 6000),
         },
     )
 
@@ -393,3 +412,163 @@ class EETrajectoryTrackingEnvCfg(EEPoseTrackingEnvCfg):
         # Episodes hold ~3 command intervals — enough to see a couple of
         # trajectory periods at the lower end of omega.
         self.episode_length_s = 12.0
+
+
+##
+# Keypoint-representation variant: same sampling as the master task, but the
+# policy sees the target as 3 cube-corner keypoints instead of (pos, quat).
+##
+
+
+@configclass
+class KeypointObservationsCfg:
+    """Observation specifications for the Keypoint method."""
+
+    @configclass
+    class PolicyCfg(ObsGroup):
+        """Observations for the policy group (order is preserved on concat)."""
+
+        joint_pos = ObsTerm(
+            func=mdp.joint_pos_rel, noise=Unoise(n_min=-0.01, n_max=0.01)
+        )
+        joint_vel = ObsTerm(
+            func=mdp.joint_vel_rel, noise=Unoise(n_min=-0.01, n_max=0.01)
+        )
+        pose_command = ObsTerm(
+            func=mdp.generated_commands, params={"command_name": "ee_pose"}
+        )
+        actions = ObsTerm(func=mdp.last_action)
+
+        def __post_init__(self):
+            self.enable_corruption = True
+            self.concatenate_terms = True
+
+    policy: PolicyCfg = PolicyCfg()
+
+
+@configclass
+class KeypointCommandsCfg:
+    """Pose command exposed as 3 cube-vertex keypoints (arXiv:2409.16048).
+
+    Same range / sampling semantics as the master :class:`CommandsCfg` —
+    only the command-term *type* differs. The :attr:`command` tensor the
+    policy observes is the flattened 9-d keypoint vector; the orientation /
+    position rewards still grade against the underlying ``pose_command_b``
+    buffer, so reward shaping is unchanged.
+    """
+
+    ee_pose = mdp.KeypointPoseCommandCfg(
+        asset_name="robot",
+        body_name=MISSING,
+        resampling_time_range=(4.0, 4.0),
+        debug_vis=True,
+        ranges=mdp.KeypointPoseCommandCfg.Ranges(
+            pos_x=(0.35, 0.65),
+            pos_y=(-0.20, 0.20),
+            pos_z=(0.15, 0.50),
+            roll=(0.0, 0.0),
+            pitch=MISSING,
+            yaw=(-3.14, 3.14),
+        ),
+    )
+
+
+@configclass
+class KeypointRewardCfg:
+    end_effector_keypoint_tracking = RewTerm(
+        func=mdp.keypoint_command_error_settling,
+        weight=-0.2,
+        params={
+            "asset_cfg": SceneEntityCfg("robot", body_names=MISSING),
+            "command_name": "ee_pose",
+            "settle_window": 2.0,
+        },
+    )
+    end_effector_keypoint_tracking_fine_grained = RewTerm(
+        func=mdp.keypoint_command_error_tanh_settling,
+        weight=0.1,
+        params={
+            "asset_cfg": SceneEntityCfg("robot", body_names=MISSING),
+            "std": 0.1,
+            "command_name": "ee_pose",
+            "settle_window": 2.0,
+        },
+    )
+
+    # -- regularisation
+    action_rate = RewTerm(func=mdp.action_rate_l2, weight=-1.0e-4)
+    joint_vel = RewTerm(
+        func=mdp.joint_vel_l2,
+        weight=-1.0e-4,
+        params={"asset_cfg": SceneEntityCfg("robot")},
+    )
+
+
+@configclass
+class KeypointCurriculumCfg:
+    """Two-stage curriculum for the keypoint variant.
+
+    The master :class:`CurriculumCfg` ramps both target velocity and
+    orientation weight via :func:`mdp.pose_tracking_stage`, which mutates
+    ``cmd_cfg.ranges.vel_x/y/z`` — those fields don't exist on the
+    keypoint command (the target is stationary), so we swap in a simpler
+    orientation-weight ramp via :func:`mdp.modify_reward_weight`.
+    Regularisation ramps mirror the master cfg so the policy learns to
+    track first and then is squeezed for smoothness.
+    """
+
+    action_rate = CurrTerm(
+        func=mdp.modify_reward_weight,
+        params={"term_name": "action_rate", "weight": -5.0e-3, "num_steps": 1500},
+    )
+    joint_vel = CurrTerm(
+        func=mdp.modify_reward_weight,
+        params={"term_name": "joint_vel", "weight": -1.0e-3, "num_steps": 1500},
+    )
+    pose_tracking_stage = CurrTerm(
+        func=mdp.pose_tracking_stage_with_unreachable,
+        params={
+            "orientation_term_name": "end_effector_orientation_tracking",
+            "command_name": "ee_pose",
+            "orientation_weight": -0.1,
+            "velocity_range": (-0.05, 0.05),
+            # Stage 1-4 sampling region — matches CommandsCfg.ee_pose.ranges.
+            "reachable_pos_ranges": (
+                (0.35, 0.65),
+                (-0.20, 0.20),
+                (0.15, 0.50),
+            ),
+            # Stage 5 sampling region — extends past the arm's reach in +x/±y
+            # and below/above the nominal vertical window.
+            "unreachable_pos_ranges": (
+                (0.30, 0.95),
+                (-0.45, 0.45),
+                (-0.10, 0.85),
+            ),
+            "stage_steps": (1500, 3000, 4500, 6000),
+        },
+    )
+
+
+@configclass
+class EEKeypointTrackingEnvCfg(EEPoseTrackingEnvCfg):
+    """Robot-agnostic config for keypoint-representation pose tracking.
+
+    Subclasses :class:`EEPoseTrackingEnvCfg` and swaps the pose command for
+    :class:`KeypointCommandsCfg`. The policy's ``pose_command`` observation
+    (``mdp.generated_commands``) now reads the 9-d keypoint vector
+    directly because :class:`mdp.KeypointPoseCommand` overrides
+    ``command``; the position / orientation rewards still grade against
+    the term's underlying ``pose_command_b`` buffer so shaping is
+    unchanged.
+
+    The target is stationary between resamples — the keypoint encoding is
+    the focus of this env, so we drop the constant-velocity drift used by
+    the master cfg and use a 2-stage orient-weight curriculum
+    (:class:`KeypointCurriculumCfg`) instead. Robot specialisations still
+    need to fill in the EE body name, pose-command pitch, and the arm
+    action term.
+    """
+
+    commands: KeypointCommandsCfg = KeypointCommandsCfg()
+    curriculum: KeypointCurriculumCfg = KeypointCurriculumCfg()
