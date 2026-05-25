@@ -1,9 +1,23 @@
 # Robotic Arm RL Tracking Challenge
 
+Last updated: 2026-05-25
+
 Repository for the Robotic Arm RL Tracking Challenge, tracking the end-effector position over
 time for a standardized robotic arm. This repository wraps over the isaac lab repo
 and provides a robotic arm reinforcement learning training setup for trajectory tracking.
 In addition, unreachable commands are included in the later part of the training curriculum and testing scenarios. Results shows good overall tracking performance.
+
+## State, Action, and Reward Design
+
+The state is the current joint positions and velocities of the robotic arm, as well as the target position and the last commanded action. The action is a set of joint position commands to apply to the arm. The reward is a combination of tracking error and high action and joint rate penalties to regularize the policy.
+
+## Trajectory
+
+The trajectory is represented as a sequence of command poses and a linear forward velocity, integrated over time to produce the current command pose.
+
+## Performance
+
+The performance is evaluated using the tracking error metric, which is the Euclidean distance between the current arm position and the target position.
 
 ## Results
 
